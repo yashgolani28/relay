@@ -18,3 +18,17 @@ def test_decline():
  assert send(s,"no")["handoff"] is None
 def test_unknown():
  assert c.post("/turn",json={"session_id":"missing","message":"hi"}).status_code==404
+
+def test_decline_remains_declined_and_forget():
+ s=start()
+ for m in ["Ada","Help","ada@example.test"]: send(s,m)
+ assert send(s,"no")["handoff"] is None
+ assert send(s,"yes")["handoff"] is None
+ assert c.delete("/sessions/"+s).json()=={"deleted":True}
+ assert c.post("/turn",json={"session_id":s,"message":"hi"}).status_code==404
+def test_contact_rejection():
+ s=start()
+ send(s,"Ada");send(s,"Help")
+ for invalid in ["@example.test","ada@@example.test","ada@ex ample.test","ada@example..test"]:
+  assert send(s,invalid)["state"]=="contact"
+ assert send(s,"ada@example.test")["state"]=="confirm"

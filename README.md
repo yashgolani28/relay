@@ -31,3 +31,5 @@ Text simulation only; no live calls, speech models or durable session storage.
 Built with Python and FastAPI. All examples use synthetic data.
 
 Create a session via `POST /sessions`, then use its returned ID for each turn. The workflow only records a handoff after the caller confirms. No external CRM is contacted.
+
+Declining consent permanently discards intake data for that session, including subsequent turns. `DELETE /sessions/{session_id}` explicitly forgets a conversation and any recorded handoff. Session IDs act as bearer-like random identifiers in this local demo; do not expose it publicly without authentication and expiry controls.

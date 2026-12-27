@@ -1,3 +1,4 @@
+import re
 from threading import Lock
 from uuid import uuid4
 from fastapi import FastAPI, HTTPException
@@ -20,18 +21,27 @@ def turn(t:Turn):
         s=sessions[t.session_id]
         message=t.message.strip()
         if not message: raise HTTPException(422,"Message is empty")
+        if s["state"]=="declined": return {"reply":"Request discarded.","state":"done","handoff":None}
         if s["state"]=="done": return {"reply":"Intake already complete.","state":"done","handoff":dict(s["data"])}
         if s["state"]=="name":
             s["data"]["name"]=message;s["state"]="request";reply="How can we help?"
         elif s["state"]=="request":
             s["data"]["request"]=message;s["state"]="contact";reply="What is your email address?"
         elif s["state"]=="contact":
-            if "@" not in message or "." not in message.rsplit("@",1)[-1]:
+            if not re.fullmatch(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+",message):
                 return {"reply":"Please enter a valid email address.","state":"contact"}
             s["data"]["email"]=message;s["state"]="confirm";reply="May we send this request to our support team? Reply yes or no."
         elif message.lower()=="yes":
             s["state"]="done";return {"reply":"Request recorded for handoff.","state":"done","handoff":dict(s["data"])}
         elif message.lower()=="no":
-            s["data"].clear();s["state"]="done";return {"reply":"Request discarded.","state":"done","handoff":None}
+            s["data"].clear();s["state"]="declined";return {"reply":"Request discarded.","state":"done","handoff":None}
         else: reply="Please reply yes or no."
         return {"reply":reply,"state":s["state"]}
+
+@app.delete("/sessions/{session_id}")
+def forget(session_id: str):
+    """Discard the in-memory conversation and any recorded handoff."""
+    with lock:
+        if sessions.pop(session_id,None) is None:
+            raise HTTPException(404,"Unknown session")
+    return {"deleted":True}
