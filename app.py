@@ -1,7 +1,8 @@
 import re
 from threading import Lock
 from uuid import uuid4
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from pydantic import ValidationError
 from pydantic import BaseModel, Field
 app=FastAPI(title="Relay",version="0.1.0")
 sessions={}
@@ -45,3 +46,36 @@ def forget(session_id: str):
         if sessions.pop(session_id,None) is None:
             raise HTTPException(404,"Unknown session")
     return {"deleted":True}
+
+@app.websocket("/ws/intake")
+async def intake_socket(ws: WebSocket):
+    # Native local clients can omit Origin; browser cross-origin access is rejected.
+    origin=ws.headers.get("origin")
+    if origin and origin not in {"http://127.0.0.1:8000","http://localhost:8000"}:
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    session=create()
+    sid=session["session_id"]
+    try:
+        await ws.send_json({"type":"session",**session})
+        while True:
+            raw=await ws.receive_text()
+            if len(raw)>4096:
+                await ws.close(code=1009)
+                return
+            try:
+                data=Turn.model_validate_json(raw)
+                if data.session_id!=sid:
+                    raise HTTPException(403,"Session mismatch")
+                result=turn(data)
+                await ws.send_json({"type":"reply",**result})
+            except ValidationError:
+                await ws.send_json({"type":"error","detail":"Invalid turn"})
+            except HTTPException as exc:
+                await ws.send_json({"type":"error","detail":exc.detail})
+    except WebSocketDisconnect:
+        pass
+    finally:
+        with lock:
+            sessions.pop(sid,None)
