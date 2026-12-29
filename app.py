@@ -1,12 +1,19 @@
 import re
-from threading import Lock
+import os
+import base64
+import binascii
+import wave
+from io import BytesIO
+from urllib.parse import urlsplit
+import httpx
+from threading import RLock
 from uuid import uuid4
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from pydantic import BaseModel, Field
 app=FastAPI(title="Relay",version="0.1.0")
 sessions={}
-lock=Lock()
+lock=RLock()
 class Turn(BaseModel):
     session_id: str=Field(min_length=1,max_length=100)
     message: str=Field(min_length=1,max_length=1000)
@@ -79,3 +86,73 @@ async def intake_socket(ws: WebSocket):
     finally:
         with lock:
             sessions.pop(sid,None)
+
+
+class VoiceTurn(BaseModel):
+    session_id: str=Field(min_length=1,max_length=100)
+    wav_base64: str=Field(min_length=1,max_length=1_000_000)
+
+def decode_audio(encoded):
+    try:
+        data=base64.b64decode(encoded,validate=True)
+        if len(data)>750_000:
+            raise ValueError("Too large")
+        with wave.open(BytesIO(data),"rb") as wav:
+            rate=wav.getframerate()
+            frames=wav.getnframes()
+            if wav.getnchannels()!=1 or wav.getsampwidth()!=2 or rate not in (16000,24000,32000) or not 0<frames<=rate*10:
+                raise ValueError("Unsupported format or duration")
+            if len(wav.readframes(frames))!=frames*2:
+                raise ValueError("Truncated audio")
+        return data
+    except (ValueError,binascii.Error,wave.Error,EOFError):
+        raise HTTPException(422,"Use a complete mono 16-bit PCM WAV, 16/24/32 kHz, at most 10 seconds")
+
+def stt_config():
+    url=os.getenv("RELAY_STT_URL","")
+    if not url:
+        return None
+    try:
+        parts=urlsplit(url)
+        if parts.scheme!="http" or parts.hostname not in {"127.0.0.1","::1"} or not parts.port or parts.username or parts.password or parts.query or parts.fragment:
+            return None
+    except ValueError:
+        return None
+    return url
+
+def transcribe_wav(data,url):
+    try:
+        with httpx.Client(timeout=httpx.Timeout(20,connect=3),follow_redirects=False,trust_env=False) as client:
+            response=client.post(url,files={"file":("turn.wav",data,"audio/wav")})
+            response.raise_for_status()
+            transcript=response.json()["text"]
+            if not isinstance(transcript,str) or not transcript.strip() or len(transcript)>1000:
+                raise ValueError("Invalid transcription")
+            return transcript.strip()
+    except (httpx.HTTPError,ValueError,TypeError,KeyError):
+        raise HTTPException(503,"Local speech recognition unavailable") from None
+
+@app.post("/voice/turn")
+def voice_turn(request:VoiceTurn):
+    # Explicit opt-in local STT only; no remote services or recording persistence.
+    with lock:
+        session=sessions.get(request.session_id)
+        if session is None:
+            raise HTTPException(404,"Unknown session")
+        if session["state"] in {"done","declined"}:
+            raise HTTPException(409,"Intake already closed")
+        state=session["state"]
+    config=stt_config()
+    if config is None:
+        raise HTTPException(503,"Local speech recognition is not configured")
+    audio=decode_audio(request.wav_base64)
+    transcript=transcribe_wav(audio,config)
+    # Keep check and transition atomic; never auto-approve via audio.
+    with lock:
+        current=sessions.get(request.session_id)
+        if current is not session or current["state"]!=state:
+            raise HTTPException(409,"Session changed during transcription")
+        if state=="confirm":
+            return {"transcript":transcript,"reply":"Please confirm by text.","state":"confirm"}
+        result=turn(Turn(session_id=request.session_id,message=transcript))
+        return {"transcript":transcript,**result}

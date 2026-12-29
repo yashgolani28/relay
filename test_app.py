@@ -53,3 +53,30 @@ def test_websocket_origin_rejected():
    raise AssertionError("Origin was accepted")
  except WebSocketDisconnect as exc:
   assert exc.code==1008
+
+def test_voice_adapter_and_explicit_confirmation(monkeypatch):
+ import app as module
+ import base64,wave
+ from io import BytesIO
+ import httpx
+ raw=BytesIO()
+ with wave.open(raw,"wb") as w:
+  w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(b"\x00\x00"*160)
+ audio=base64.b64encode(raw.getvalue()).decode()
+ monkeypatch.setenv("RELAY_STT_URL","https://example.test/speech")
+ assert module.stt_config() is None
+ monkeypatch.setenv("RELAY_STT_URL","http://127.0.0.1:9000/transcribe")
+ real=httpx.Client
+ texts=iter(["Ada","Support","ada@example.test","yes"])
+ def responder(req):
+  assert req.url.host=="127.0.0.1" and b"turn.wav" in req.content
+  return httpx.Response(200,json={"text":next(texts)})
+ monkeypatch.setattr(module.httpx,"Client",lambda **kw:real(transport=httpx.MockTransport(responder),**kw))
+ s=start()
+ assert c.post("/voice/turn",json={"session_id":s,"wav_base64":"invalid"}).status_code==422
+ for expected in ("request","contact","confirm","confirm"):
+  r=c.post("/voice/turn",json={"session_id":s,"wav_base64":audio})
+  assert r.status_code==200,r.text
+  assert r.json()["state"]==expected
+ assert "handoff" not in r.json()
+ assert send(s,"yes")["handoff"]["name"]=="Ada"

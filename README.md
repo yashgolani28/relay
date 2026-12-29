@@ -36,3 +36,6 @@ Declining consent permanently discards intake data for that session, including s
 
 ### Streaming intake transport
 Connect to `ws://127.0.0.1:8000/ws/intake`. The server sends a session ID and greeting; send JSON turns with that ID and `message`, then receive `reply` events (or recoverable errors). The session is bound to the socket and discarded on disconnect; consume any confirmed handoff before closing. This is a text transport for future speech adapters, not STT, TTS or telephony. Browser origins are restricted to local port 8000 and other clients should be trusted; production requires authentication, transport limits and TLS.
+
+### Optional local speech recognition
+Set `RELAY_STT_URL` to a trusted, locally running HTTP transcription endpoint on numeric loopback (127.0.0.1 or ::1), with an explicit port. It must accept multipart `file` WAV data and return JSON `{"text":"transcript"}`. `POST /voice/turn` accepts session_id and base64 WAV (mono 16-bit PCM at 16/24/32 kHz, up to ten seconds). Transcripts feed the existing intake state machine; consent must still be confirmed explicitly with a text turn. No audio is written to disk by Relay or sent to cloud endpoints. Provider-side retention is outside Relay's control. The adapter is exercised using mocked HTTP, not a real recognition model; streaming audio and synthesis remain future work.
