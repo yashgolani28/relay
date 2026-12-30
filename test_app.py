@@ -80,3 +80,26 @@ def test_voice_adapter_and_explicit_confirmation(monkeypatch):
   assert r.json()["state"]==expected
  assert "handoff" not in r.json()
  assert send(s,"yes")["handoff"]["name"]=="Ada"
+
+def test_local_speech_synthesis(monkeypatch):
+ import app as module
+ import json,wave,httpx
+ from io import BytesIO
+ raw=BytesIO()
+ with wave.open(raw,"wb") as w:
+  w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(b"\x00\x00"*160)
+ audio=raw.getvalue()
+ monkeypatch.setenv("RELAY_TTS_URL","https://example.test/speak")
+ assert c.post("/voice/speak",json={"text":"Hello"}).status_code==503
+ monkeypatch.setenv("RELAY_TTS_URL","http://127.0.0.1:9000/speak")
+ real=httpx.Client
+ content=[audio]
+ def responder(req):
+  assert req.url.host=="127.0.0.1" and json.loads(req.content)=={"text":"Hello"}
+  return httpx.Response(200,content=content[0])
+ monkeypatch.setattr(module.httpx,"Client",lambda **kw:real(transport=httpx.MockTransport(responder),**kw))
+ r=c.post("/voice/speak",json={"text":"Hello"})
+ assert r.status_code==200 and r.content==audio and r.headers["cache-control"]=="no-store"
+ for bad in (b"invalid",b"x"*750001):
+  content[0]=bad
+  assert c.post("/voice/speak",json={"text":"Hello"}).status_code==503

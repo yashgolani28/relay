@@ -108,8 +108,8 @@ def decode_audio(encoded):
     except (ValueError,binascii.Error,wave.Error,EOFError):
         raise HTTPException(422,"Use a complete mono 16-bit PCM WAV, 16/24/32 kHz, at most 10 seconds")
 
-def stt_config():
-    url=os.getenv("RELAY_STT_URL","")
+def local_speech_url(variable):
+    url=os.getenv(variable,"")
     if not url:
         return None
     try:
@@ -119,6 +119,9 @@ def stt_config():
     except ValueError:
         return None
     return url
+
+def stt_config():
+    return local_speech_url("RELAY_STT_URL")
 
 def transcribe_wav(data,url):
     try:
@@ -156,3 +159,30 @@ def voice_turn(request:VoiceTurn):
             return {"transcript":transcript,"reply":"Please confirm by text.","state":"confirm"}
         result=turn(Turn(session_id=request.session_id,message=transcript))
         return {"transcript":transcript,**result}
+
+class SpeechRequest(BaseModel):
+    text: str = Field(min_length=1,max_length=500)
+
+@app.post("/voice/speak")
+def speak(request: SpeechRequest):
+    """Synthesize a prompt via an explicitly configured loopback provider."""
+    from fastapi.responses import Response
+    text=request.text.strip()
+    if not text:
+        raise HTTPException(422,"Text is empty")
+    url=local_speech_url("RELAY_TTS_URL")
+    if url is None:
+        raise HTTPException(503,"Local speech synthesis is not configured")
+    try:
+        data=bytearray()
+        with httpx.Client(timeout=httpx.Timeout(20,connect=3),follow_redirects=False,trust_env=False) as client:
+            with client.stream("POST",url,json={"text":text}) as upstream:
+                upstream.raise_for_status()
+                for chunk in upstream.iter_bytes():
+                    if len(data)+len(chunk)>750_000:
+                        raise ValueError("Audio exceeds limit")
+                    data.extend(chunk)
+        decode_audio(base64.b64encode(data).decode("ascii"))
+    except (httpx.HTTPError,ValueError,HTTPException):
+        raise HTTPException(503,"Local speech synthesis unavailable") from None
+    return Response(bytes(data),media_type="audio/wav",headers={"Cache-Control":"no-store"})
