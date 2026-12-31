@@ -103,3 +103,19 @@ def test_local_speech_synthesis(monkeypatch):
  for bad in (b"invalid",b"x"*750001):
   content[0]=bad
   assert c.post("/voice/speak",json={"text":"Hello"}).status_code==503
+
+def test_session_expiry_and_capacity(monkeypatch):
+ import app as module
+ now=[10.0]
+ monkeypatch.setattr(module,"monotonic",lambda:now[0])
+ monkeypatch.setattr(module,"sessions",{})
+ monkeypatch.setattr(module,"MAX_SESSIONS",1)
+ sid=start()
+ assert c.post("/sessions").status_code==503
+ now[0]+=module.SESSION_TTL-1
+ assert send(sid,"Ada")["state"]=="request"
+ now[0]+=2
+ assert send(sid,"Help")["state"]=="contact"
+ now[0]+=module.SESSION_TTL
+ assert c.post("/turn",json={"session_id":sid,"message":"hi"}).status_code==404
+ assert c.post("/sessions").status_code==200

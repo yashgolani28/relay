@@ -7,6 +7,7 @@ from io import BytesIO
 from urllib.parse import urlsplit
 import httpx
 from threading import RLock
+from time import monotonic
 from uuid import uuid4
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
@@ -14,21 +15,34 @@ from pydantic import BaseModel, Field
 app=FastAPI(title="Relay",version="0.1.0")
 sessions={}
 lock=RLock()
+SESSION_TTL=1800
+MAX_SESSIONS=1000
+
+def prune_sessions():
+    now=monotonic()
+    for sid in [key for key,value in sessions.items() if value["expires"]<=now]:
+        sessions.pop(sid,None)
 class Turn(BaseModel):
     session_id: str=Field(min_length=1,max_length=100)
     message: str=Field(min_length=1,max_length=1000)
 @app.post("/sessions")
 def create():
     sid=str(uuid4())
-    with lock: sessions[sid]={"state":"name","data":{}}
+    with lock:
+        prune_sessions()
+        if len(sessions)>=MAX_SESSIONS:
+            raise HTTPException(503,"Session capacity reached")
+        sessions[sid]={"state":"name","data":{},"expires":monotonic()+SESSION_TTL}
     return {"session_id":sid,"reply":"What is your name?"}
 @app.post("/turn")
 def turn(t:Turn):
     with lock:
+        prune_sessions()
         if t.session_id not in sessions: raise HTTPException(404,"Unknown session")
         s=sessions[t.session_id]
         message=t.message.strip()
         if not message: raise HTTPException(422,"Message is empty")
+        s["expires"]=monotonic()+SESSION_TTL
         if s["state"]=="declined": return {"reply":"Request discarded.","state":"done","handoff":None}
         if s["state"]=="done": return {"reply":"Intake already complete.","state":"done","handoff":dict(s["data"])}
         if s["state"]=="name":
@@ -61,8 +75,12 @@ async def intake_socket(ws: WebSocket):
     if origin and origin not in {"http://127.0.0.1:8000","http://localhost:8000"}:
         await ws.close(code=1008)
         return
+    try:
+        session=create()
+    except HTTPException:
+        await ws.close(code=1013)
+        return
     await ws.accept()
-    session=create()
     sid=session["session_id"]
     try:
         await ws.send_json({"type":"session",**session})
@@ -139,6 +157,7 @@ def transcribe_wav(data,url):
 def voice_turn(request:VoiceTurn):
     # Explicit opt-in local STT only; no remote services or recording persistence.
     with lock:
+        prune_sessions()
         session=sessions.get(request.session_id)
         if session is None:
             raise HTTPException(404,"Unknown session")
@@ -152,6 +171,7 @@ def voice_turn(request:VoiceTurn):
     transcript=transcribe_wav(audio,config)
     # Keep check and transition atomic; never auto-approve via audio.
     with lock:
+        prune_sessions()
         current=sessions.get(request.session_id)
         if current is not session or current["state"]!=state:
             raise HTTPException(409,"Session changed during transcription")
