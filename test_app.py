@@ -119,3 +119,34 @@ def test_session_expiry_and_capacity(monkeypatch):
  now[0]+=module.SESSION_TTL
  assert c.post("/turn",json={"session_id":sid,"message":"hi"}).status_code==404
  assert c.post("/sessions").status_code==200
+
+def test_voice_roundtrip_and_tts_failure_does_not_repeat_turn(monkeypatch):
+ import app as module
+ import base64,wave,httpx
+ from io import BytesIO
+ raw=BytesIO()
+ with wave.open(raw,"wb") as w:
+  w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(b"\x00\x00"*160)
+ audio=base64.b64encode(raw.getvalue()).decode()
+ monkeypatch.setenv("RELAY_STT_URL","http://127.0.0.1:9000/stt")
+ monkeypatch.setenv("RELAY_TTS_URL","http://127.0.0.1:9000/tts")
+ actual=httpx.Client
+ texts=iter(["Ada","Help","ada@example.test","yes"])
+ tts=[True]
+ def handler(req):
+  if req.url.path=="/stt":
+   return httpx.Response(200,json={"text":next(texts)})
+  return httpx.Response(200,content=raw.getvalue()) if tts[0] else httpx.Response(503)
+ monkeypatch.setattr(module.httpx,"Client",lambda **kw:actual(transport=httpx.MockTransport(handler),**kw))
+ sid=start()
+ payload={"session_id":sid,"wav_base64":audio,"synthesize_reply":True}
+ r=c.post("/voice/turn",json=payload).json()
+ assert r["state"]=="request" and r["reply_wav_base64"]==audio
+ tts[0]=False
+ r=c.post("/voice/turn",json=payload)
+ assert r.status_code==200 and r.json()["state"]=="contact" and "speech_error" in r.json()
+ tts[0]=True
+ assert c.post("/voice/turn",json=payload).json()["state"]=="confirm"
+ r=c.post("/voice/turn",json=payload).json()
+ assert r["state"]=="confirm" and "handoff" not in r
+ assert send(sid,"yes")["handoff"]["request"]=="Help"

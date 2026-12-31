@@ -1,4 +1,5 @@
 import re
+import json
 import os
 import base64
 import binascii
@@ -109,6 +110,7 @@ async def intake_socket(ws: WebSocket):
 class VoiceTurn(BaseModel):
     session_id: str=Field(min_length=1,max_length=100)
     wav_base64: str=Field(min_length=1,max_length=1_000_000)
+    synthesize_reply: bool=False
 
 def decode_audio(encoded):
     try:
@@ -144,9 +146,14 @@ def stt_config():
 def transcribe_wav(data,url):
     try:
         with httpx.Client(timeout=httpx.Timeout(20,connect=3),follow_redirects=False,trust_env=False) as client:
-            response=client.post(url,files={"file":("turn.wav",data,"audio/wav")})
-            response.raise_for_status()
-            transcript=response.json()["text"]
+            raw=bytearray()
+            with client.stream("POST",url,files={"file":("turn.wav",data,"audio/wav")}) as response:
+                response.raise_for_status()
+                for chunk in response.iter_bytes():
+                    if len(raw)+len(chunk)>16_000:
+                        raise ValueError("Transcription response exceeds limit")
+                    raw.extend(chunk)
+            transcript=json.loads(raw)["text"]
             if not isinstance(transcript,str) or not transcript.strip() or len(transcript)>1000:
                 raise ValueError("Invalid transcription")
             return transcript.strip()
@@ -176,9 +183,19 @@ def voice_turn(request:VoiceTurn):
         if current is not session or current["state"]!=state:
             raise HTTPException(409,"Session changed during transcription")
         if state=="confirm":
-            return {"transcript":transcript,"reply":"Please confirm by text.","state":"confirm"}
-        result=turn(Turn(session_id=request.session_id,message=transcript))
-        return {"transcript":transcript,**result}
+            result={"reply":"Please confirm by text.","state":"confirm"}
+        else:
+            result=turn(Turn(session_id=request.session_id,message=transcript))
+    result={"transcript":transcript,**result}
+    if request.synthesize_reply:
+        try:
+            wav=speak(SpeechRequest(text=result["reply"]))
+            result["reply_wav_base64"]=base64.b64encode(wav.body).decode("ascii")
+        except HTTPException:
+            # The intake has already advanced. Return the text, not a retryable
+            # error that could cause a caller to apply the same turn twice.
+            result["speech_error"]="Local speech synthesis unavailable"
+    return result
 
 class SpeechRequest(BaseModel):
     text: str = Field(min_length=1,max_length=500)

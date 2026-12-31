@@ -43,3 +43,5 @@ Set `RELAY_STT_URL` to a trusted, locally running HTTP transcription endpoint on
 Optional local speech output: set `RELAY_TTS_URL=http://127.0.0.1:9000/speak` to your own HTTP synthesis service accepting JSON `{"text":"..."}` and returning mono 16-bit PCM WAV at 16/24/32 kHz (up to 10 seconds). `POST /voice/speak` returns validated WAV bytes. No external provider, recording persistence, or automatic speech confirmation.
 
 In-memory intake sessions expire after 30 minutes of inactivity and the process accepts at most 1,000 active sessions. Expired sessions are pruned on creation or turn access, including voice requests; capacity exhaustion returns 503 (WebSocket close 1013).
+
+Add `synthesize_reply: true` to a voice turn to return an optional `reply_wav_base64` using the configured local speech synthesis adapter. A TTS failure returns the already-committed text reply plus `speech_error` (do not repeat the voice turn). Consent still requires explicit text. STT responses have a 16 KB decoded limit.
