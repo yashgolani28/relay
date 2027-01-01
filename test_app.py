@@ -150,3 +150,19 @@ def test_voice_roundtrip_and_tts_failure_does_not_repeat_turn(monkeypatch):
  r=c.post("/voice/turn",json=payload).json()
  assert r["state"]=="confirm" and "handoff" not in r
  assert send(sid,"yes")["handoff"]["request"]=="Help"
+
+def test_websocket_voice_frame_keeps_session_and_consent(monkeypatch):
+ import app as module
+ monkeypatch.setattr(module,"decode_audio",lambda x:b"wav")
+ monkeypatch.setattr(module,"stt_config",lambda:"http://127.0.0.1:1/stt")
+ texts=iter(["Ada","Help","ada@example.test","yes"])
+ monkeypatch.setattr(module,"transcribe_wav",lambda *args:next(texts))
+ with c.websocket_connect("/ws/intake") as ws:
+  sid=ws.receive_json()["session_id"]
+  ws.send_json({"type":"voice","session_id":"wrong","wav_base64":"a"})
+  assert ws.receive_json()["type"]=="error"
+  for state in ("request","contact","confirm","confirm"):
+   ws.send_json({"type":"voice","session_id":sid,"wav_base64":"a"})
+   assert ws.receive_json()["state"]==state
+  ws.send_json({"session_id":sid,"message":"yes"})
+  assert ws.receive_json()["handoff"]["name"]=="Ada"

@@ -45,3 +45,5 @@ Optional local speech output: set `RELAY_TTS_URL=http://127.0.0.1:9000/speak` to
 In-memory intake sessions expire after 30 minutes of inactivity and the process accepts at most 1,000 active sessions. Expired sessions are pruned on creation or turn access, including voice requests; capacity exhaustion returns 503 (WebSocket close 1013).
 
 Add `synthesize_reply: true` to a voice turn to return an optional `reply_wav_base64` using the configured local speech synthesis adapter. A TTS failure returns the already-committed text reply plus `speech_error` (do not repeat the voice turn). Consent still requires explicit text. STT responses have a 16 KB decoded limit.
+
+The intake WebSocket also accepts `{"type":"voice","session_id":"...","wav_base64":"...", "synthesize_reply":true}` for complete bounded WAV turns. Local provider calls run off the event loop. Responses retain the same reply envelope; text consent remains mandatory. This is turn-based audio, not continuous streaming.

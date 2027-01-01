@@ -10,6 +10,7 @@ import httpx
 from threading import RLock
 from time import monotonic
 from uuid import uuid4
+from starlette.concurrency import run_in_threadpool
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from pydantic import BaseModel, Field
@@ -87,16 +88,25 @@ async def intake_socket(ws: WebSocket):
         await ws.send_json({"type":"session",**session})
         while True:
             raw=await ws.receive_text()
-            if len(raw)>4096:
+            if len(raw)>1_005_000:
                 await ws.close(code=1009)
                 return
             try:
-                data=Turn.model_validate_json(raw)
+                envelope=json.loads(raw)
+                if not isinstance(envelope,dict):
+                    raise ValueError("Invalid frame")
+                kind=envelope.pop("type","text")
+                if kind=="voice":
+                    data=VoiceTurn.model_validate(envelope)
+                elif kind=="text" and len(raw)<=4096:
+                    data=Turn.model_validate(envelope)
+                else:
+                    raise ValueError("Invalid frame")
                 if data.session_id!=sid:
                     raise HTTPException(403,"Session mismatch")
-                result=turn(data)
+                result=await run_in_threadpool(voice_turn,data) if kind=="voice" else turn(data)
                 await ws.send_json({"type":"reply",**result})
-            except ValidationError:
+            except (ValidationError,ValueError):
                 await ws.send_json({"type":"error","detail":"Invalid turn"})
             except HTTPException as exc:
                 await ws.send_json({"type":"error","detail":exc.detail})
