@@ -34,7 +34,7 @@ def create():
         prune_sessions()
         if len(sessions)>=MAX_SESSIONS:
             raise HTTPException(503,"Session capacity reached")
-        sessions[sid]={"state":"name","data":{},"expires":monotonic()+SESSION_TTL}
+        sessions[sid]={"state":"name","data":{},"revision":0,"expires":monotonic()+SESSION_TTL}
     return {"session_id":sid,"reply":"What is your name?"}
 @app.post("/turn")
 def turn(t:Turn):
@@ -45,6 +45,7 @@ def turn(t:Turn):
         message=t.message.strip()
         if not message: raise HTTPException(422,"Message is empty")
         s["expires"]=monotonic()+SESSION_TTL
+        s["revision"]+=1
         if s["state"]=="declined": return {"reply":"Request discarded.","state":"done","handoff":None}
         if s["state"]=="done": return {"reply":"Intake already complete.","state":"done","handoff":dict(s["data"])}
         if s["state"]=="name":
@@ -181,6 +182,7 @@ def voice_turn(request:VoiceTurn):
         if session["state"] in {"done","declined"}:
             raise HTTPException(409,"Intake already closed")
         state=session["state"]
+        revision=session["revision"]
     config=stt_config()
     if config is None:
         raise HTTPException(503,"Local speech recognition is not configured")
@@ -190,9 +192,10 @@ def voice_turn(request:VoiceTurn):
     with lock:
         prune_sessions()
         current=sessions.get(request.session_id)
-        if current is not session or current["state"]!=state:
+        if current is not session or current["state"]!=state or current["revision"]!=revision:
             raise HTTPException(409,"Session changed during transcription")
         if state=="confirm":
+            current["revision"]+=1
             result={"reply":"Please confirm by text.","state":"confirm"}
         else:
             result=turn(Turn(session_id=request.session_id,message=transcript))

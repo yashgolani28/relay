@@ -166,3 +166,23 @@ def test_websocket_voice_frame_keeps_session_and_consent(monkeypatch):
    assert ws.receive_json()["state"]==state
   ws.send_json({"session_id":sid,"message":"yes"})
   assert ws.receive_json()["handoff"]["name"]=="Ada"
+
+def test_voice_rejects_same_state_intervening_turn(monkeypatch):
+    import app as module
+    sid=module.create()["session_id"]
+    module.turn(module.Turn(session_id=sid,message="Alice"))
+    module.turn(module.Turn(session_id=sid,message="Support"))
+    monkeypatch.setattr(module,"stt_config",lambda:"local")
+    monkeypatch.setattr(module,"decode_audio",lambda _:b"wav")
+    def transcribe(*args):
+        module.turn(module.Turn(session_id=sid,message="invalid email"))
+        return "alice@example.com"
+    monkeypatch.setattr(module,"transcribe_wav",transcribe)
+    try:
+        module.voice_turn(module.VoiceTurn(session_id=sid,wav_base64="x"))
+        assert False,"stale voice turn accepted"
+    except module.HTTPException as exc:
+        assert exc.status_code==409
+    assert module.sessions[sid]["state"]=="contact"
+    module.forget(sid)
+
