@@ -88,7 +88,18 @@ async def intake_socket(ws: WebSocket):
     try:
         await ws.send_json({"type":"session",**session})
         while True:
-            raw=await ws.receive_text()
+            frame=await ws.receive()
+            if frame["type"]=="websocket.disconnect":
+                break
+            binary=frame.get("bytes")
+            if binary is not None:
+                if len(binary)>750_000:
+                    await ws.close(code=1009)
+                    return
+                raw=json.dumps({"type":"voice","session_id":sid,
+                    "wav_base64":base64.b64encode(binary).decode("ascii")})
+            else:
+                raw=frame.get("text") or ""
             if len(raw)>1_005_000:
                 await ws.close(code=1009)
                 return

@@ -47,3 +47,5 @@ In-memory intake sessions expire after 30 minutes of inactivity and the process 
 Add `synthesize_reply: true` to a voice turn to return an optional `reply_wav_base64` using the configured local speech synthesis adapter. A TTS failure returns the already-committed text reply plus `speech_error` (do not repeat the voice turn). Consent still requires explicit text. STT responses have a 16 KB decoded limit.
 
 The intake WebSocket also accepts `{"type":"voice","session_id":"...","wav_base64":"...", "synthesize_reply":true}` for complete bounded WAV turns. Local provider calls run off the event loop. Responses retain the same reply envelope; text consent remains mandatory. This is turn-based audio, not continuous streaming.
+
+The intake WebSocket also accepts one complete binary mono PCM WAV per voice turn (same size and duration limits as JSON voice turns). Binary frames use the socket-owned session, return text replies, and cannot grant handoff consent.

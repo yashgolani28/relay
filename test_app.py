@@ -186,3 +186,25 @@ def test_voice_rejects_same_state_intervening_turn(monkeypatch):
     assert module.sessions[sid]["state"]=="contact"
     module.forget(sid)
 
+
+def test_websocket_binary_wav_turn():
+    import app as module
+    from io import BytesIO
+    import wave
+    raw=BytesIO()
+    with wave.open(raw,"wb") as w:
+        w.setnchannels(1);w.setsampwidth(2);w.setframerate(16000);w.writeframes(b"\0\0"*160)
+    old_config,old_transcribe=module.stt_config,module.transcribe_wav
+    module.stt_config=lambda:"local"
+    module.transcribe_wav=lambda data,url:"Ada" if data==raw.getvalue() else ""
+    try:
+        with c.websocket_connect("/ws/intake") as ws:
+            sid=ws.receive_json()["session_id"]
+            ws.send_bytes(b"bad")
+            assert ws.receive_json()["type"]=="error"
+            ws.send_bytes(raw.getvalue())
+            assert ws.receive_json()["state"]=="request"
+        assert sid not in module.sessions
+    finally:
+        module.stt_config,module.transcribe_wav=old_config,old_transcribe
+
